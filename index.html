@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="UTF-8">
+<title>Space Dodge Deluxe 2.2</title>
+<style>
+    * { margin:0; padding:0; box-sizing:border-box; }
+    body, html { width:100%; height:100%; overflow:hidden; font-family:sans-serif; background:#000; color:#fff; }
+    #canvas { display:block; background:#000; }
+
+    #hud { position:absolute; top:10px; left:10px; background:rgba(0,0,0,0.5); padding:10px 15px; border-radius:10px; font-size:18px; }
+
+    #shopMenu { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); background:rgba(0,0,0,0.85); padding:20px; border-radius:15px; text-align:center; display:none; }
+
+    #startMenu { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); display:flex; flex-direction:column; gap:15px; align-items:center; }
+    #startMenu button { padding:14px 28px; font-size:20px; border-radius:12px; cursor:pointer; border:none; }
+    .menuOption { width:200px; height:200px; border-radius:50%; display:flex; justify-content:center; align-items:center; cursor:pointer; font-weight:bold; font-size:18px; position:relative; border:4px solid #fff; }
+    .menuOption span { position:absolute; bottom:10px; width:100%; text-align:center; font-size:16px; }
+
+    /* shop small styles */
+    #shipDisplay canvas { background:transparent; }
+</style>
+</head>
+<body>
+
+<canvas id="canvas"></canvas>
+
+<div id="hud">
+    Poäng: <span id="score">0</span> | Coins: <span id="coins">0</span> | Highscore: <span id="highscore">0</span> | Liv: <span id="lives">3</span>
+</div>
+
+<div id="shopMenu">
+    <h2>Upgrade Your Ship</h2>
+    <div id="shipDisplay"></div>
+    <p id="shipName"></p>
+    <button id="prevShip">◀ Previous</button>
+    <button id="nextShip">Next ▶</button>
+    <p id="shipCost"></p>
+    <button id="buyShip">Buy Ship</button>
+    <p id="shopMsg"></p>
+    <button id="backToMenu">Back</button>
+</div>
+
+<div id="startMenu">
+    <button id="startGameBtn">Start Game</button>
+    <div class="menuOption" id="upgradeMode" style="background:#888888; width:220px; height:80px; border-radius:12px;">
+        <span>Upgrade Your Ship</span>
+    </div>
+</div>
+
+<audio id="hitSound" src="https://freesound.org/data/previews/341/341695_626223-lq.mp3"></audio>
+
+<script>
+// --- Canvas setup ---
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+function resize(){ canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+window.addEventListener('resize', resize);
+resize();
+
+// --- Game state ---
+let score = 0;
+let coins = 0;
+let highscore = Number(localStorage.getItem('spaceHighscore')||0);
+let lives = 3;
+let gameRunning = false;
+let paused = false;
+let shipIndex = 0;
+let coinMultiplier = 1;
+
+// --- Shield / powerups ---
+let shieldActive = false;
+let shieldEnd = 0;
+let shieldOrbs = [];
+
+function spawnShieldOrb(){ shieldOrbs.push({x:Math.random()*canvas.width, y:-30, size:12}); }
+function activateShield(){ shieldActive = true; shieldEnd = Date.now() + 10000; }
+
+// --- Ships (draw functions are declared below) ---
+let ships = [
+    {name:'Free Arrow', cost:0, draw:drawArrowShip, mult:1},
+    {name:'Plastic Ship', cost:50, draw:drawPlasticShip, mult:2},
+    {name:'Neo Cruiser', cost:100, draw:drawNeoCruiser, mult:5},
+    {name:'Star Falcon', cost:300, draw:drawStarFalcon, mult:7},
+    {name:'Galaxy Rider', cost:500, draw:drawGalaxyRider, mult:9},
+    {name:'Quantum Wing', cost:1000, draw:drawQuantumWing, mult:10},
+    {name:'Nova Striker', cost:2500, draw:NovaStriker, mult:15},
+    {name:'Hyper Jet', cost:5000, draw:HyperJet, mult:20},
+    {name:'Cosmic Destroyer', cost:10000, draw:CosmicDestroyer, mult:25},
+    {name:'Ultimate Fighter', cost:20000, draw:UltimateFighter, mult:30}
+];
+
+// --- Player & asteroids ---
+let player = {x:canvas.width/2, y:canvas.height-100, size:30, draw:drawArrowShip};
+let asteroids = [];
+let asteroidSpeed = 2;
+let lastIncrease = Date.now();
+let keys = {};
+
+// UI helpers
+function updateUI(){ document.getElementById('score').textContent = score; document.getElementById('coins').textContent = coins; document.getElementById('highscore').textContent = highscore; document.getElementById('lives').textContent = lives; }
+updateUI();
+
+// input
+window.addEventListener('keydown', e => { keys[e.key.toLowerCase()] = true; if(e.code === 'Space' && gameRunning) paused = !paused; });
+window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+
+// menu/button elements
+const startMenu = document.getElementById('startMenu');
+const startGameBtn = document.getElementById('startGameBtn');
+const upgradeModeBtn = document.getElementById('upgradeMode');
+const shopMenu = document.getElementById('shopMenu');
+const backToMenu = document.getElementById('backToMenu');
+const prevShip = document.getElementById('prevShip');
+const nextShip = document.getElementById('nextShip');
+const buyShip = document.getElementById('buyShip');
+const shopMsg = document.getElementById('shopMsg');
+const shipDisplay = document.getElementById('shipDisplay');
+const shipName = document.getElementById('shipName');
+const shipCost = document.getElementById('shipCost');
+
+// menu actions
+startGameBtn.onclick = () => { startMenu.style.display = 'none'; startGame(); };
+upgradeModeBtn.onclick = () => { openShop(); startMenu.style.display = 'none'; };
+backToMenu.onclick = () => { shopMenu.style.display = 'none'; startMenu.style.display = 'flex'; };
+prevShip.onclick = () => { shipIndex = (shipIndex-1+ships.length)%ships.length; updateShipDisplay(); };
+nextShip.onclick = () => { shipIndex = (shipIndex+1)%ships.length; updateShipDisplay(); };
+buyShip.onclick = () => { const ship = ships[shipIndex]; if(coins>=ship.cost){ coins -= ship.cost; localStorage.setItem('ownedShip', shipIndex); shopMsg.textContent = 'Purchased!'; lives++; updateUI(); } else shopMsg.textContent = 'Not enough coins!'; updateUI(); setTimeout(()=>shopMsg.textContent='',2000); };
+
+function openShop(){ shopMenu.style.display='block'; shipIndex = Number(localStorage.getItem('ownedShip')||0); updateShipDisplay(); }
+function updateShipDisplay(){ const ship = ships[shipIndex]; shipDisplay.textContent=''; const c = document.createElement('canvas'); c.width=120; c.height=80; shipDisplay.appendChild(c); ship.draw(c.getContext('2d'),60,40,28); shipName.textContent = ship.name + ' (x'+ship.mult+')'; shipCost.textContent = ship.cost>0?('Cost: '+ship.cost):'Free'; }
+
+// game functions
+function spawnAsteroid(){ const size = Math.random()*30+20; asteroids.push({x:Math.random()*canvas.width, y:-size, size}); }
+function resetGame(){ score=0; lives=3; asteroidSpeed=2; asteroids=[]; player.x=canvas.width/2; player.y=canvas.height-100; updateUI(); }
+function startGame(){ resetGame(); gameRunning=true; const owned = Number(localStorage.getItem('ownedShip')||0); player.draw = ships[owned].draw; coinMultiplier = ships[owned].mult; mainLoop(); }
+
+let lastScoreTime;
+
+function mainLoop(){
+    if(!gameRunning) return;
+    if(paused){ ctx.fillStyle='rgba(0,0,0,0.5)'; ctx.fillRect(0,0,canvas.width,canvas.height); ctx.fillStyle='white'; ctx.font='50px sans-serif'; ctx.textAlign='center'; ctx.fillText('PAUSED',canvas.width/2,canvas.height/2); requestAnimationFrame(mainLoop); return; }
+
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+
+    // player movement
+    if(keys['a'] && player.x-player.size>0) player.x -= 7;
+    if(keys['d'] && player.x+player.size<canvas.width) player.x += 7;
+
+    // draw player
+    player.draw(ctx, player.x, player.y, player.size);
+
+    // shield aura
+    if(shieldActive){
+        const timeLeft = Math.max(0, shieldEnd - Date.now());
+        const auraAlphaBase = 0.25;
+        let auraAlpha = auraAlphaBase;
+        if(timeLeft <= 3000){ const t = (3000 - timeLeft)/3000; const freq = 5 + t*15; auraAlpha = auraAlphaBase + 0.45*(0.5 + 0.5*Math.sin(Date.now()*0.001*freq*Math.PI*2)); }
+        ctx.save(); ctx.globalAlpha = auraAlpha; ctx.beginPath(); ctx.fillStyle = '#00aaff'; ctx.arc(player.x, player.y, player.size*1.6, 0, Math.PI*2); ctx.fill(); ctx.restore();
+        if(timeLeft <= 0) shieldActive = false;
+    }
+
+    // powerup spawn & asteroids
+    if(Math.random() < 0.004) spawnShieldOrb();
+    if(Math.random() < 0.06) spawnAsteroid();
+
+    for(let i=asteroids.length-1;i>=0;i--){ const a = asteroids[i]; a.y += asteroidSpeed; ctx.fillStyle='gray'; ctx.beginPath(); ctx.arc(a.x,a.y,a.size,0,Math.PI*2); ctx.fill(); const dx=Math.abs(a.x-player.x); const dy=Math.abs(a.y-player.y); if(dx<a.size+player.size && dy<a.size+player.size){ if(!shieldActive){ document.getElementById('hitSound').play(); lives--; updateUI(); } asteroids.splice(i,1); if(lives<=0){ gameRunning=false; if(score>highscore){ highscore=score; localStorage.setItem('spaceHighscore',highscore); } alert('You got '+score+' points!'); startMenu.style.display='flex'; return; } } if(a.y>canvas.height+50){ asteroids.splice(i,1); coins += coinMultiplier; updateUI(); } }
+
+    // shield orbs (blue balls)
+    for(let i=shieldOrbs.length-1;i>=0;i--){ const o = shieldOrbs[i]; o.y += 2.2; ctx.fillStyle = '#00aaff'; ctx.beginPath(); ctx.arc(o.x,o.y,o.size,0,Math.PI*2); ctx.fill(); const dx = Math.abs(o.x-player.x); const dy = Math.abs(o.y-player.y); if(dx < o.size + player.size && dy < o.size + player.size){ shieldOrbs.splice(i,1); activateShield(); } if(o.y > canvas.height+40) shieldOrbs.splice(i,1); }
+
+    const now = Date.now(); if(!lastScoreTime) lastScoreTime = now; if(now - lastScoreTime >= 1000){ score++; lastScoreTime = now; updateUI(); }
+    if(now - lastIncrease > 2000){ asteroidSpeed += 0.3; lastIncrease = now; }
+    requestAnimationFrame(mainLoop);
+}
+
+// --- Drawing functions for ships ---
+function drawArrowShip(ctx,x,y,size){ ctx.save(); ctx.translate(x,y); ctx.beginPath(); ctx.moveTo(0,-size); ctx.quadraticCurveTo(size*0.3,-size*0.2, size*0.8,0); ctx.quadraticCurveTo(size*0.3,size*0.6, 0,size*0.8); ctx.quadraticCurveTo(-size*0.3,size*0.6, -size*0.8,0); ctx.quadraticCurveTo(-size*0.3,-size*0.2, 0,-size); ctx.closePath(); const g = ctx.createLinearGradient(-size,-size,size,size); g.addColorStop(0,'#2b2b2b'); g.addColorStop(1,'#6b6b6b'); ctx.fillStyle = g; ctx.fill(); ctx.beginPath(); ctx.ellipse(size*0.1,-size*0.25,size*0.35,size*0.18,0,0,Math.PI*2); ctx.fillStyle='rgba(50,150,255,0.9)'; ctx.fill(); ctx.beginPath(); ctx.moveTo(-size*0.9,0); ctx.lineTo(-size*1.5,size*0.35); ctx.lineTo(-size*0.2,0); ctx.closePath(); ctx.fillStyle='#444'; ctx.fill(); ctx.beginPath(); ctx.moveTo(size*0.9,0); ctx.lineTo(size*1.5,size*0.35); ctx.lineTo(size*0.2,0); ctx.closePath(); ctx.fillStyle='#444'; ctx.fill(); ctx.beginPath(); ctx.ellipse(0,size*0.95,size*0.25,size*0.12,0,0,Math.PI*2); ctx.fillStyle='rgba(0,170,255,0.6)'; ctx.fill(); ctx.restore(); }
+function drawPlasticShip(ctx,x,y,size){ ctx.save(); ctx.translate(x,y); ctx.beginPath(); ctx.moveTo(0,-size); ctx.lineTo(size*0.7,size*0.6); ctx.lineTo(-size*0.7,size*0.6); ctx.closePath(); ctx.fillStyle='#1bff7a'; ctx.fill(); ctx.beginPath(); ctx.ellipse(0,-size*0.2,size*0.35,size*0.22,0,0,Math.PI*2); ctx.fillStyle='rgba(20,30,60,0.9)'; ctx.fill(); ctx.beginPath(); ctx.moveTo(-size*0.4,0); ctx.lineTo(size*0.4,0); ctx.lineWidth=3; ctx.strokeStyle='rgba(255,255,255,0.6)'; ctx.stroke(); ctx.restore(); }
+function drawNeoCruiser(ctx,x,y,size){ ctx.save(); ctx.translate(x,y); ctx.beginPath(); ctx.moveTo(0,-size*1.05); ctx.lineTo(size*0.6,size*0.5); ctx.lineTo(-size*0.6,size*0.5); ctx.closePath(); ctx.fillStyle='#00f0ff'; ctx.fill(); ctx.beginPath(); ctx.ellipse(0,-size*0.35,size*0.35,size*0.2,0,0,Math.PI*2); ctx.fillStyle='rgba(10,20,40,0.95)'; ctx.fill(); ctx.beginPath(); ctx.rect(-size*0.35,size*0.45,size*0.25,size*0.35); ctx.fillStyle='#004'; ctx.fill(); ctx.beginPath(); ctx.rect(size*0.1,size*0.45,size*0.25,size*0.35); ctx.fillStyle='#004'; ctx.fill(); ctx.restore(); }
+function drawStarFalcon(ctx,x,y,size){ ctx.save(); ctx.translate(x,y); ctx.beginPath(); ctx.moveTo(0,-size); ctx.lineTo(size,size*0.6); ctx.lineTo(-size,size*0.6); ctx.closePath(); ctx.fillStyle='#ff48b0'; ctx.fill(); ctx.beginPath(); ctx.ellipse(0,-size*0.2,size*0.3,size*0.18,0,0,Math.PI*2); ctx.fillStyle='rgba(30,30,40,0.95)'; ctx.fill(); ctx.beginPath(); ctx.moveTo(0,-size*0.1); ctx.lineTo(size*0.5,size*0.3); ctx.moveTo(0,-size*0.1); ctx.lineTo(-size*0.5,size*0.3); ctx.strokeStyle='rgba(255,255,255,0.08)'; ctx.stroke(); ctx.restore(); }
+function drawGalaxyRider(ctx,x,y,size){ ctx.save(); ctx.translate(x,y); ctx.beginPath(); ctx.moveTo(0,-size*1.1); ctx.bezierCurveTo(size*0.8,-size*0.2,size*0.8,size*0.6,0,size*0.9); ctx.bezierCurveTo(-size*0.8,size*0.6,-size*0.8,-size*0.2,0,-size*1.1); ctx.closePath(); const gr = ctx.createLinearGradient(-size,size,-size,-size); gr.addColorStop(0,'#ff8c00'); gr.addColorStop(1,'#ffde6b'); ctx.fillStyle=gr; ctx.fill(); ctx.beginPath(); ctx.ellipse(0,-size*0.35,size*0.28,size*0.18,0,0,Math.PI*2); ctx.fillStyle='rgba(10,10,20,0.95)'; ctx.fill(); ctx.restore(); }
+function drawQuantumWing(ctx,x,y,size){ ctx.save(); ctx.translate(x,y); ctx.beginPath(); ctx.moveTo(0,-size*1.2); ctx.lineTo(size*1.2,size*0.6); ctx.lineTo(0,size*0.4); ctx.lineTo(-size*1.2,size*0.6); ctx.closePath(); ctx.fillStyle='purple'; ctx.fill(); ctx.beginPath(); ctx.ellipse(0,size*0.05,size*0.25,size*0.12,0,0,Math.PI*2); ctx.fillStyle='rgba(255,100,200,0.6)'; ctx.fill(); ctx.restore(); }
+function NovaStriker(ctx,x,y,size){ ctx.save(); ctx.translate(x,y); ctx.beginPath(); ctx.moveTo(0,-size*1.25); ctx.lineTo(size*0.9,size*0.8); ctx.lineTo(-size*0.9,size*0.8); ctx.closePath(); ctx.fillStyle='red'; ctx.fill(); ctx.beginPath(); ctx.ellipse(0,-size*0.3,size*0.3,size*0.18,0,0,Math.PI*2); ctx.fillStyle='rgba(20,20,30,0.95)'; ctx.fill(); ctx.restore(); }
+function HyperJet(ctx,x,y,size){ ctx.save(); ctx.translate(x,y); ctx.beginPath(); ctx.moveTo(0,-size*1.3); ctx.quadraticCurveTo(size*0.6,-size*0.2,size*1.1,size*0.6); ctx.lineTo(-size*1.1,size*0.6); ctx.quadraticCurveTo(-size*0.6,-size*0.2,0,-size*1.3); ctx.fillStyle='#0ff'; ctx.fill(); ctx.beginPath(); ctx.ellipse(-size*0.7,size*0.45,size*0.18,size*0.1,0,0,Math.PI*2); ctx.fillStyle='#003'; ctx.fill(); ctx.beginPath(); ctx.ellipse(size*0.7,size*0.45,size*0.18,size*0.1,0,0,Math.PI*2); ctx.fillStyle='#003'; ctx.fill(); ctx.restore(); }
+function CosmicDestroyer(ctx,x,y,size){ ctx.save(); ctx.translate(x,y); ctx.beginPath(); ctx.moveTo(0,-size*1.4); ctx.lineTo(size*1.4,size*1.0); ctx.lineTo(-size*1.4,size*1.0); ctx.closePath(); ctx.fillStyle='gold'; ctx.fill(); ctx.beginPath(); ctx.rect(-size*0.5,-size*0.2,size,size*0.6); ctx.fillStyle='rgba(200,120,0,0.6)'; ctx.fill(); ctx.restore(); }
+function UltimateFighter(ctx,x,y,size){ ctx.save(); ctx.translate(x,y); ctx.beginPath(); ctx.moveTo(0,-size*1.5); ctx.lineTo(size*1.3,size*1.1); ctx.lineTo(size*0.6,size*0.6); ctx.lineTo(-size*0.6,size*0.6); ctx.lineTo(-size*1.3,size*1.1); ctx.closePath(); const ug = ctx.createLinearGradient(-size*1.3,-size*1.5,size*1.3,size*1.1); ug.addColorStop(0,'#bdbdbd'); ug.addColorStop(1,'#6b6b6b'); ctx.fillStyle=ug; ctx.fill(); ctx.beginPath(); ctx.ellipse(0,-size*0.4,size*0.35,size*0.2,0,0,Math.PI*2); ctx.fillStyle='rgba(15,25,40,0.95)'; ctx.fill(); ctx.beginPath(); ctx.ellipse(0,size*0.95,size*0.35,size*0.15,0,0,Math.PI*2); ctx.fillStyle='rgba(255,120,40,0.6)'; ctx.fill(); ctx.restore(); }
+
+// show start menu by default
+startMenu.style.display = 'flex';
+
+</script>
+</body>
+</html>
